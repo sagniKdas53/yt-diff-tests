@@ -3136,6 +3136,290 @@ Deno.test(
   ),
 );
 
+// Suite 17 - Queue order, holds and Pause all. Runs before Suite 9.
+//
+// The same throttled fixture as Suite 16 holds the only download slot
+// (MAX_DOWNLOADS is 1 here), so everything queued behind it provably waits,
+// and its order is something the test can read rather than race.
+
+/** Download ids still waiting, in line order. */
+async function waitingOrder(): Promise<string[]> {
+  const snap = await queueSnapshot();
+  return (snap.queue as Record<string, unknown>[])
+    .filter((job) => job.state === "queued")
+    .sort((a, b) => (a.queuePosition as number) - (b.queuePosition as number))
+    .map((job) => job.url as string);
+}
+
+/** Queues downloads behind a running slow one, and returns the running job. */
+async function slowDownloadWithQueue(urls: string[]) {
+  const running = await startSlowVideoDownload();
+  for (const url of urls) {
+    const resp = await apiRequest("/download", {
+      method: "POST",
+      body: JSON.stringify({ urlList: [url] }),
+    });
+    await resp.text();
+    await waitForJob("download", url, (j) => j.state === "queued");
+  }
+  return running;
+}
+
+/** Cancels every download the server still reports, in any state. */
+async function cancelAllDownloads() {
+  const snap = await queueSnapshot();
+  for (const job of snap.queue as Record<string, unknown>[]) {
+    await actOnJob(job.id as string, "cancel");
+  }
+  await waitFor(async () => (await queueSnapshot()).queue.length === 0);
+}
+
+const QUEUED_BEHIND = [
+  SLOW_QUEUE_VIDEO_URL,
+  BIG_VIDEO_15_URL,
+  BIG_VIDEO_16_URL,
+];
+
+Deno.test(
+  "TC-17.1 — queued downloads move up, down, to the top and to the bottom",
+  tracked(
+    "TC-17.1 — queued downloads move up, down, to the top and to the bottom",
+    async () => {
+      try {
+        await slowDownloadWithQueue(QUEUED_BEHIND);
+        assertEquals(await waitingOrder(), QUEUED_BEHIND);
+
+        const idOf = async (url: string) =>
+          (await waitForJob("download", url, () => true)).id as string;
+
+        let moved = await actOnJob(await idOf(BIG_VIDEO_16_URL), "move-top");
+        assertEquals(moved.outcome, "moved");
+        assertEquals(await waitingOrder(), [
+          BIG_VIDEO_16_URL,
+          SLOW_QUEUE_VIDEO_URL,
+          BIG_VIDEO_15_URL,
+        ]);
+
+        moved = await actOnJob(await idOf(BIG_VIDEO_16_URL), "move-down");
+        assertEquals(moved.outcome, "moved");
+        moved = await actOnJob(await idOf(BIG_VIDEO_15_URL), "move-up");
+        assertEquals(moved.outcome, "moved");
+        assertEquals(await waitingOrder(), [
+          SLOW_QUEUE_VIDEO_URL,
+          BIG_VIDEO_15_URL,
+          BIG_VIDEO_16_URL,
+        ]);
+
+        moved = await actOnJob(await idOf(SLOW_QUEUE_VIDEO_URL), "move-bottom");
+        assertEquals(moved.outcome, "moved");
+        assertEquals(await waitingOrder(), [
+          BIG_VIDEO_15_URL,
+          BIG_VIDEO_16_URL,
+          SLOW_QUEUE_VIDEO_URL,
+        ]);
+
+        // Already last: refused, not silently accepted.
+        const stuck = await actOnJob(
+          await idOf(SLOW_QUEUE_VIDEO_URL),
+          "move-down",
+        );
+        assertEquals(stuck.outcome, "not-allowed");
+
+        // A running job holds no place in line.
+        const running = await waitForJob(
+          "download",
+          SLOW_VIDEO_URL,
+          (j) => j.state === "running",
+        );
+        const refused = await actOnJob(running.id as string, "move-top");
+        assertEquals(refused.outcome, "not-allowed");
+      } finally {
+        await cancelAllDownloads();
+      }
+    },
+  ),
+);
+
+Deno.test(
+  "TC-17.2 — pausing a queued download holds its place in line",
+  tracked(
+    "TC-17.2 — pausing a queued download holds its place in line",
+    async () => {
+      try {
+        await slowDownloadWithQueue([SLOW_QUEUE_VIDEO_URL, BIG_VIDEO_15_URL]);
+        const queued = await waitForJob(
+          "download",
+          SLOW_QUEUE_VIDEO_URL,
+          (j) => j.state === "queued",
+        );
+
+        const paused = await actOnJob(queued.id as string, "pause");
+        assertEquals(paused.outcome, "paused");
+        // Nothing ran, so there is nothing on disk to keep or throw away.
+        assertEquals(paused.partialDeleted, false);
+
+        const held = await waitForJob(
+          "download",
+          SLOW_QUEUE_VIDEO_URL,
+          (j) => j.state === "paused",
+        );
+        assertEquals(held.id, queued.id);
+        assertEquals(held.held, true);
+
+        const resumed = await actOnJob(queued.id as string, "resume");
+        assertEquals(resumed.outcome, "resumed");
+        const back = await waitForJob(
+          "download",
+          SLOW_QUEUE_VIDEO_URL,
+          (j) => j.state === "queued",
+        );
+        assertEquals(back.id, queued.id);
+        // It kept its place ahead of the one queued after it.
+        assertEquals(await waitingOrder(), [
+          SLOW_QUEUE_VIDEO_URL,
+          BIG_VIDEO_15_URL,
+        ]);
+      } finally {
+        await cancelAllDownloads();
+      }
+    },
+  ),
+);
+
+Deno.test(
+  "TC-17.3 — Pause all stops every download and Resume all brings them back",
+  tracked(
+    "TC-17.3 — Pause all stops every download and Resume all brings them back",
+    async () => {
+      try {
+        const running = await slowDownloadWithQueue([SLOW_QUEUE_VIDEO_URL]);
+
+        // No id: these act on every download.
+        const pauseResp = await apiRequest("/jobaction", {
+          method: "POST",
+          body: JSON.stringify({ action: "pause-all" }),
+        });
+        assertEquals(pauseResp.status, 200);
+        const pausedAll = await pauseResp.json();
+        assertEquals(pausedAll.outcome, "paused");
+        assertEquals(pausedAll.count, 2);
+
+        await waitFor(async () => {
+          const jobs = (await queueSnapshot()).queue as Record<
+            string,
+            unknown
+          >[];
+          return jobs.length === 2 &&
+            jobs.every((job) => job.state === "paused");
+        });
+
+        // A paused download is not started again behind its own back: asking
+        // for it is refused with 409 and pointed at resume, so the kept bytes
+        // are not thrown away by a fresh run.
+        const refused = await apiRequest("/download", {
+          method: "POST",
+          body: JSON.stringify({ urlList: [SLOW_VIDEO_URL] }),
+        });
+        assertEquals(refused.status, 409);
+        assertEquals((await refused.json()).error.includes("resume"), true);
+
+        const resumeResp = await apiRequest("/jobaction", {
+          method: "POST",
+          body: JSON.stringify({ action: "resume-all" }),
+        });
+        assertEquals(resumeResp.status, 200);
+        const resumedAll = await resumeResp.json();
+        assertEquals(resumedAll.outcome, "resumed");
+        assertEquals(resumedAll.count, 2);
+
+        // The job that was running gets the slot back, not the one that was
+        // only waiting: resuming must not reorder the line.
+        const again = await waitForJob(
+          "download",
+          SLOW_VIDEO_URL,
+          (j) => j.state === "running",
+        );
+        assertEquals(again.id, running.id);
+        await waitForJob(
+          "download",
+          SLOW_QUEUE_VIDEO_URL,
+          (j) => j.state === "queued",
+        );
+
+        // Without an id, only the two "all" actions are accepted.
+        const noId = await apiRequest("/jobaction", {
+          method: "POST",
+          body: JSON.stringify({ action: "pause" }),
+        });
+        assertEquals(noId.status, 400);
+        await noId.text();
+      } finally {
+        await cancelAllDownloads();
+      }
+    },
+  ),
+);
+
+Deno.test(
+  "TC-17.4 — /library/summary splits the archive into saved and links",
+  tracked(
+    "TC-17.4 — /library/summary splits the archive into saved and links",
+    async () => {
+      const resp = await apiRequest("/library/summary", {
+        method: "POST",
+        body: "{}",
+      });
+      assertEquals(resp.status, 200);
+      const summary = await resp.json();
+      assertEquals(typeof summary.archiveSaved, "number");
+      assertEquals(typeof summary.archiveLinks, "number");
+      // The split is of the archive count itself, not two more numbers.
+      assertEquals(
+        summary.archiveSaved + summary.archiveLinks,
+        summary.archive,
+      );
+    },
+  ),
+);
+
+Deno.test(
+  "TC-17.5 — /getplay origin separates the filing job's channels from the user's",
+  tracked(
+    "TC-17.5 — /getplay origin separates the filing job's channels from the user's",
+    async () => {
+      const page = async (origin: string) => {
+        const resp = await apiRequest("/getplay", {
+          method: "POST",
+          body: JSON.stringify({
+            start: 0,
+            stop: 50,
+            sort: "1",
+            order: "1",
+            query: "",
+            kind: "channel",
+            origin,
+          }),
+        });
+        assertEquals(resp.status, 200);
+        return (await resp.json()).rows as { playlistUrl: string }[];
+      };
+      for (const row of await page("auto")) {
+        assertEquals(row.playlistUrl.startsWith("auto:"), true);
+      }
+      for (const row of await page("user")) {
+        assertEquals(row.playlistUrl.startsWith("auto:"), false);
+      }
+
+      const bad = await apiRequest("/getplay", {
+        method: "POST",
+        body: JSON.stringify({ start: 0, stop: 5, origin: "robot" }),
+      });
+      assertEquals(bad.status, 400);
+      await bad.text();
+    },
+  ),
+);
+
 // Suite 9 — Cleanup
 Deno.test(
   "TC-9.1 — Remove remaining videos from 'None' playlist",
