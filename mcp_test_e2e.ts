@@ -27,11 +27,37 @@ const VIDEO_URL = "https://mock-tube/videos/video-single.mp4";
 
 type Json = Record<string, unknown>;
 
+// A server that stops answering (say it prompted for a password) must fail
+// the test, not hang the suite. wait_for_jobs in MCP-3 waits up to 60 s.
+const REPLY_TIMEOUT_MS = Number(
+  Deno.env.get("MCP_REPLY_TIMEOUT_MS") ?? 90_000,
+);
+const EXIT_TIMEOUT_MS = 10_000;
+
+/** Settles with the promise, or rejects after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number, what: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${what}: no answer in ${ms / 1000}s`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class McpProcess {
   #child: Deno.ChildProcess;
   #writer: WritableStreamDefaultWriter<Uint8Array>;
   #lines: AsyncIterator<string>;
   #nextId = 0;
+  #killed = false;
 
   constructor(env: Record<string, string>) {
     this.#child = new Deno.Command(PYTHON, {
@@ -50,7 +76,13 @@ class McpProcess {
   async request(method: string, params: Json = {}): Promise<Json> {
     const id = ++this.#nextId;
     await this.#send({ jsonrpc: "2.0", id, method, params });
-    const next = await this.#lines.next();
+    let next: IteratorResult<string>;
+    try {
+      next = await within(this.#lines.next(), REPLY_TIMEOUT_MS, method);
+    } catch (error) {
+      this.#kill();
+      throw error;
+    }
     assert(!next.done, "MCP server closed stdout");
     const reply = JSON.parse(next.value);
     assertEquals(reply.id, id);
@@ -76,8 +108,31 @@ class McpProcess {
   }
 
   async close() {
-    await this.#writer.close();
-    assertEquals((await this.#child.status).code, 0);
+    try {
+      await this.#writer.close();
+    } catch {
+      // Already closed, or the child is gone: the exit status says which.
+    }
+    let status: Deno.CommandStatus;
+    try {
+      status = await within(this.#child.status, EXIT_TIMEOUT_MS, "exit");
+    } catch (error) {
+      this.#kill();
+      await this.#child.status;
+      throw error;
+    }
+    // A child killed after a timeout has already failed the test; asserting
+    // its exit here would only hide that error behind this one.
+    if (!this.#killed) assertEquals(status.code, 0);
+  }
+
+  #kill() {
+    this.#killed = true;
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Already exited.
+    }
   }
 }
 
