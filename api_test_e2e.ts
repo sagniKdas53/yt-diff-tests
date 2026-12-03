@@ -2101,10 +2101,31 @@ function assertExactPlaylistOrder(
 }
 
 /** Re-lists an existing playlist under a new watch mode; asserts the update path was taken. */
+/**
+ * Waits until no listing of this playlist is queued or running.
+ *
+ * A test's own wait ends once the rows it checks look right, which can be
+ * before the listing behind them has finished. A /list sent then joins that
+ * listing instead of reading the feed again, so the next test never sees the
+ * feed it just wrote (TC-14.7 failed this way on CI).
+ */
+async function waitForListingIdle(playlistUrl: string): Promise<void> {
+  await waitFor(async () => {
+    const resp = await apiRequest("/queuestatus", {
+      method: "POST",
+      body: "{}",
+    });
+    const json = await resp.json();
+    const listings: { url: string }[] = json.listings ?? [];
+    return !listings.some((job) => job.url === playlistUrl);
+  }, SHIFT_TIMEOUT);
+}
+
 async function relistWithMonitoring(
   playlistUrl: string,
   monitoringType: string,
 ) {
+  await waitForListingIdle(playlistUrl);
   const resp = await apiRequest("/list", {
     method: "POST",
     body: JSON.stringify({
@@ -2326,7 +2347,9 @@ Deno.test(
           shiftRssXml("Shift Endcast", "end-append.rss", afterDelete),
         );
         // Monitoring is already End, which /list would skip: drop to N/A
-        // first so the re-list takes the End tail path again.
+        // first so the re-list takes the End tail path again. Not while the
+        // last test's listing is still finishing, or it sets End back.
+        await waitForListingIdle(END_APPEND_PLAYLIST_URL);
         await (await apiRequest("/watch", {
           method: "POST",
           body: JSON.stringify({ url: END_APPEND_PLAYLIST_URL, watch: "N/A" }),
