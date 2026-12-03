@@ -1513,7 +1513,8 @@ hid a button believing the work went away.
 
 **Endpoint:** `POST /locate`
 
-**Setup:** index an unlisted single video (`https://mock-tube/videos/video-unlisted.mp4`) into `"None"`.
+**Setup:** index an unlisted single video
+(`https://mock-tube/videos/video-unlisted.mp4`) into `"None"`.
 
 **Request:**
 
@@ -1525,9 +1526,14 @@ hid a button believing the work went away.
 }
 ```
 
-**Assert:** `status === 200`, `playlistUrl === null`, and `page === 0` (or non-negative integer).
+**Assert:** `status === 200`, `playlistUrl === null`, and `page === 0` (or
+non-negative integer).
 
-> **Regression guard:** previously `/locate` returned `page === null` whenever a video lacked a named playlist, causing bot-submitted unlisted videos to fail playback navigation and drop `v=`. An unlisted video belongs to `"None"`, so `/locate` reports `playlistUrl === null` while providing its valid page index within the unlisted collection.
+> **Regression guard:** previously `/locate` returned `page === null` whenever a
+> video lacked a named playlist, causing bot-submitted unlisted videos to fail
+> playback navigation and drop `v=`. An unlisted video belongs to `"None"`, so
+> `/locate` reports `playlistUrl === null` while providing its valid page index
+> within the unlisted collection.
 
 ---
 
@@ -1687,20 +1693,61 @@ is `400`.
 
 **Endpoint:** WebSocket & `POST /jobaction`
 
-**Setup:** start a throttled slow video download while recording `"job-paused"` and `"job-resumed"` socket events.
+**Setup:** start a throttled slow video download while recording `"job-paused"`
+and `"job-resumed"` socket events.
 
 **Actions & Assertions:**
+
 1. Issue `POST /jobaction` with `action: "pause"`.
    - Assert `outcome === "paused"`.
-   - Assert `"job-paused"` event is received over WebSocket with `{ id: job.id, url: SLOW_VIDEO_URL }`.
+   - Assert `"job-paused"` event is received over WebSocket with
+     `{ id: job.id, url: SLOW_VIDEO_URL }`.
 2. Issue `POST /jobaction` with `action: "resume"`.
    - Assert `outcome === "resumed"`.
-   - Assert `"job-resumed"` event is received over WebSocket with `{ id: job.id, url: SLOW_VIDEO_URL }`.
+   - Assert `"job-resumed"` event is received over WebSocket with
+     `{ id: job.id, url: SLOW_VIDEO_URL }`.
 3. Wait for the download to finish.
 
-> **Regression guard:** the drawer and queue hook rely on WebSocket notifications to update item states instantly without awaiting long polling cycles.
+> **Regression guard:** the drawer and queue hook rely on WebSocket
+> notifications to update item states instantly without awaiting long polling
+> cycles.
 
 ---
+
+## Suite 17 — Queue Order, Holds and Pause All
+
+Needs yt-diff#147 (archive split, `origin`) and #148 (download queue).
+
+**Videos:** the throttled `video-slow.mp4` holds the only download slot
+(`MAX_DOWNLOADS` is 1); `video-slow-2.mp4`, `video-big-15.mp4` and
+`video-big-16.mp4` (indexed by Suite 4) queue behind it. Each test cancels every
+download it leaves behind.
+
+| ID      | Test                             | Expected                                                                                                                                                                                                                                                |
+| ------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TC-17.1 | Move queued downloads            | `move-top`, `move-down`, `move-up`, `move-bottom` answer `moved` and `/queuestatus` positions follow. Moving the last one down, or the running one at all, answers `not-allowed`.                                                                       |
+| TC-17.2 | Pause a queued download          | `paused`, nothing deleted; it reports `state: "paused"`, `held: true`, same id. Resume puts it back in line ahead of the job queued after it.                                                                                                           |
+| TC-17.3 | Pause all / Resume all           | `pause-all` with no id pauses the running job and holds the queued one (`count: 2`). `/download` of the paused video answers 409 pointing at resume. `resume-all` (`count: 2`) gives the slot back to the job that had it. `pause` with no id is a 400. |
+| TC-17.4 | `/library/summary` archive split | `archiveSaved + archiveLinks === archive`.                                                                                                                                                                                                              |
+| TC-17.5 | `/getplay` `origin`              | `origin: "auto"` returns only `auto:` rows, `"user"` none; any other value is a 400.                                                                                                                                                                    |
+
+## MCP live suite (`mcp_test_e2e.ts`)
+
+Drives yt-diff-mcp the way a headless agent does: spawned over stdio, one
+JSON-RPC message per line, credentials only in its environment. Needs python3
+and a yt-diff-mcp checkout, so it is skipped unless `MCP_SERVER` is set:
+
+```bash
+MCP_SERVER=../yt-diff-mcp/src/yt_diff_mcp/server.py \
+  API_BASE_URL=http://localhost:8888/ytdiff deno test --allow-all mcp_test_e2e.ts
+```
+
+| ID    | Test                     | Expected                                                                                                 |
+| ----- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| MCP-1 | Handshake                | `initialize` negotiates `2025-06-18`; `tools/list` includes the queue and library tools.                 |
+| MCP-2 | Headless login           | `health_check`, `queue_status`, `library_summary`, `search_playlists` succeed with no `login` call.      |
+| MCP-3 | Index, download, wait    | `add_video`, then `download`, then `wait_for_jobs` returns `done: true`; `delete_videos` cleans up.      |
+| MCP-4 | Failures are tool errors | A wrong password is `isError` naming the login; a 400 from the API is `isError` with `status_code: 400`. |
 
 ## Suite 9 — Cleanup
 
