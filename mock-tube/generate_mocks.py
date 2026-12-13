@@ -155,4 +155,95 @@ for _vid in (
 ):
     create_video(_vid)
 
+# Suite 18: X posts. mock-tube also answers as x.com and api.x.com (see
+# nginx.conf and the network aliases in docker-compose.test.yml), so yt-dlp's
+# own Twitter extractor runs against these canned GraphQL answers. Each post
+# is the shape yt-dlp gets for a real one: a guest token, then
+# TweetResultByRestId with the post's media under legacy.extended_entities.
+# Every video of a post comes back with the post's own webpage_url, which is
+# the case yt-diff keys as <post>/video/<n>.
+import json
+
+X_USER = {"name": "Mock Poster", "screen_name": "mockposter", "id_str": "1000000000000000001"}
+
+
+def create_x_video(name, seconds):
+    """A clip whose length tells which video of a post was downloaded."""
+    path = f"{base_dir}/videos/{name}"
+    if not os.path.exists(path):
+        print(f"Creating {name}...")
+        subprocess.run(
+            ["ffmpeg", "-f", "lavfi", "-i", f"color=c=black:s=16x16:d={seconds}",
+             "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", path, "-y"],
+            capture_output=True,
+            check=True,
+        )
+
+
+def x_video(media_id, name, seconds):
+    create_x_video(name, seconds)
+    return {
+        "id_str": media_id,
+        "type": "video",
+        "video_info": {
+            "duration_millis": seconds * 1000,
+            "variants": [{
+                "content_type": "video/mp4",
+                "bitrate": 256000,
+                "url": f"https://mock-tube/videos/{name}",
+            }],
+        },
+    }
+
+
+def x_photo(media_id):
+    # No media_url: nothing ever fetches it, and yt-dlp skips photos anyway.
+    return {"id_str": media_id, "type": "photo"}
+
+
+def create_x_post(tweet_id, text, media):
+    os.makedirs(f"{base_dir}/x/tweets", exist_ok=True)
+    answer = {"data": {"tweetResult": {"result": {
+        "__typename": "Tweet",
+        "rest_id": tweet_id,
+        "core": {"user_results": {"result": {"legacy": X_USER}}},
+        "views": {"count": "42"},
+        "legacy": {
+            "id_str": tweet_id,
+            "full_text": text,
+            "created_at": "Sat Dec 12 10:00:00 +0000 2026",
+            "user_id_str": X_USER["id_str"],
+            "favorite_count": 3,
+            "retweet_count": 1,
+            "reply_count": 0,
+            "possibly_sensitive": False,
+            "entities": {"hashtags": [], "urls": []},
+            "extended_entities": {"media": media},
+        },
+    }}}}
+    with open(f"{base_dir}/x/tweets/{tweet_id}.json", "w") as f:
+        json.dump(answer, f, indent=2)
+        f.write("\n")
+
+
+# Three videos with a photo between the first two: yt-dlp numbers videos only,
+# so the photo must not shift /video/2 and /video/3.
+create_x_post(
+    "2000000000000000002",
+    "Three clips from the bench",
+    [
+        x_video("3000000000000000021", "x-multi-1.mp4", 1),
+        x_photo("3000000000000000020"),
+        x_video("3000000000000000022", "x-multi-2.mp4", 2),
+        x_video("3000000000000000023", "x-multi-3.mp4", 3),
+    ],
+)
+
+# One video and a photo: an ordinary post, which keeps its bare URL as its key.
+create_x_post(
+    "2000000000000000001",
+    "One clip from the bench",
+    [x_video("3000000000000000011", "x-single.mp4", 1), x_photo("3000000000000000010")],
+)
+
 print("Done.")

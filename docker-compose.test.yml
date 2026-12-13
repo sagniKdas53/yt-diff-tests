@@ -39,6 +39,16 @@ services:
     expose:
       - 80
       - 443
+    # Suite 18 lists X posts. These aliases make x.com and api.x.com resolve
+    # to mock-tube for every container on the test network, so yt-dlp's real
+    # Twitter extractor runs against canned answers and never reaches X.
+    networks:
+      default:
+        aliases:
+          - x.com
+          - api.x.com
+          - twitter.com
+          - api.twitter.com
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost/" ]
       interval: 5s
