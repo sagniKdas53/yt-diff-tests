@@ -1731,6 +1731,32 @@ download it leaves behind.
 | TC-17.4 | `/library/summary` archive split | `archiveSaved + archiveLinks === archive`.                                                                                                                                                                                                              |
 | TC-17.5 | `/getplay` `origin`              | `origin: "auto"` returns only `auto:` rows, `"user"` none; any other value is a 400.                                                                                                                                                                    |
 
+## Suite 18 — X Posts With Several Videos
+
+Needs yt-diff#166. mock-tube also answers as `x.com` and `api.x.com` (compose
+network aliases, certificate names, two extra `server` blocks in `nginx.conf`),
+so yt-dlp's real Twitter extractor runs: a guest token from
+`api.x.com/1.1/guest/activate.json`, then `TweetResultByRestId`, answered from
+`public/x/tweets/<id>.json`. `generate_mocks.py` writes those files and the
+clips they point at.
+
+**Posts:** `x.com/mockposter/status/2000000000000000002` has three videos with a
+photo between the first two (`x-multi-1..3.mp4`, 1, 2 and 3 seconds long);
+`.../2000000000000000001` has one video and a photo. yt-dlp reports every video
+of a post with the post's own `webpage_url`, which is what used to collapse them
+into one row.
+
+| ID      | Test                                | Expected                                                                                                                                        |
+| ------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| TC-18.1 | List the three-video post in "None" | Three rows keyed `<post>/video/1..3` (the photo is not counted), media ids as `videoId`, titles ending `#1..#3`, one run of positions in order. |
+| TC-18.2 | List it again                       | Same rows at the same positions; nothing added.                                                                                                 |
+| TC-18.3 | List `<post>/video/2`               | Lands on the same three rows; no new keys.                                                                                                      |
+| TC-18.4 | List the one-video post             | One row under the bare post URL, no `#n` in the title.                                                                                          |
+| TC-18.5 | Download `<post>/video/2`           | That row is downloaded and its file is the second video (`3000000000000000022.mp4`); videos 1 and 3 stay undownloaded.                          |
+
+Against yt-diff before #166, TC-18.1, 18.3 and 18.5 fail: the post comes back as
+three mappings of one bare-URL row.
+
 ## MCP live suite (`mcp_test_e2e.ts`)
 
 Drives yt-diff-mcp the way a headless agent does: spawned over stdio, one

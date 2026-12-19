@@ -19,8 +19,9 @@ mkdir -p mock-tube/ssl
 openssl req -x509 -newkey rsa:4096 -keyout mock-tube/ssl/ca.key -out mock-tube/ssl/ca.crt -days 365 -nodes -subj "/CN=mock-tube-ca" 2>/dev/null
 # Generate Server CSR and Key
 openssl req -newkey rsa:2048 -keyout mock-tube/ssl/server.key -out mock-tube/ssl/server.csr -nodes -subj "/CN=mock-tube" 2>/dev/null
-# Sign Server Certificate
-openssl x509 -req -in mock-tube/ssl/server.csr -CA mock-tube/ssl/ca.crt -CAkey mock-tube/ssl/ca.key -CAcreateserial -out mock-tube/ssl/server.crt -days 365 -extfile <(printf "subjectAltName=DNS:mock-tube") 2>/dev/null
+# Sign Server Certificate. mock-tube also answers as X (Suite 18), so the
+# certificate names those hosts too.
+openssl x509 -req -in mock-tube/ssl/server.csr -CA mock-tube/ssl/ca.crt -CAkey mock-tube/ssl/ca.key -CAcreateserial -out mock-tube/ssl/server.crt -days 365 -extfile <(printf "subjectAltName=DNS:mock-tube,DNS:x.com,DNS:api.x.com,DNS:twitter.com,DNS:api.twitter.com") 2>/dev/null
 
 echo "Creating combined CA bundle..."
 cat /etc/ssl/certs/ca-certificates.crt mock-tube/ssl/ca.crt > mock-tube/ssl/combined-ca.crt

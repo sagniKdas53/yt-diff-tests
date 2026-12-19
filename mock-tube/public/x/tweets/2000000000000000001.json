@@ -1,0 +1,60 @@
+{
+  "data": {
+    "tweetResult": {
+      "result": {
+        "__typename": "Tweet",
+        "rest_id": "2000000000000000001",
+        "core": {
+          "user_results": {
+            "result": {
+              "legacy": {
+                "name": "Mock Poster",
+                "screen_name": "mockposter",
+                "id_str": "1000000000000000001"
+              }
+            }
+          }
+        },
+        "views": {
+          "count": "42"
+        },
+        "legacy": {
+          "id_str": "2000000000000000001",
+          "full_text": "One clip from the bench",
+          "created_at": "Sat Dec 12 10:00:00 +0000 2026",
+          "user_id_str": "1000000000000000001",
+          "favorite_count": 3,
+          "retweet_count": 1,
+          "reply_count": 0,
+          "possibly_sensitive": false,
+          "entities": {
+            "hashtags": [],
+            "urls": []
+          },
+          "extended_entities": {
+            "media": [
+              {
+                "id_str": "3000000000000000011",
+                "type": "video",
+                "video_info": {
+                  "duration_millis": 1000,
+                  "variants": [
+                    {
+                      "content_type": "video/mp4",
+                      "bitrate": 256000,
+                      "url": "https://mock-tube/videos/x-single.mp4"
+                    }
+                  ]
+                }
+              },
+              {
+                "id_str": "3000000000000000010",
+                "type": "photo"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

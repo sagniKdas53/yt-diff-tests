@@ -3443,6 +3443,184 @@ Deno.test(
   ),
 );
 
+// Suite 18 — X posts with several videos
+//
+// mock-tube answers as x.com and api.x.com (nginx.conf, compose aliases), so
+// yt-dlp's real Twitter extractor reads canned GraphQL answers written by
+// generate_mocks.py. For a post with several videos yt-dlp gives every video
+// the post's own webpage_url, which once collapsed them into one row (the
+// last, "#4", mapped four times). yt-diff now keys each video
+// `<post>/video/<n>`, n counting videos only, and a post with one video keeps
+// its bare URL.
+const X_MULTI_POST_URL = "https://x.com/mockposter/status/2000000000000000002";
+const X_SINGLE_POST_URL = "https://x.com/mockposter/status/2000000000000000001";
+// The photo between the first and second video is not counted.
+const X_MULTI_VIDEOS = [
+  { n: 1, id: "3000000000000000021" },
+  { n: 2, id: "3000000000000000022" },
+  { n: 3, id: "3000000000000000023" },
+];
+const xVideoUrl = (n: number) => `${X_MULTI_POST_URL}/video/${n}`;
+
+interface NoneRow {
+  positionInPlaylist: number;
+  video_metadatum: {
+    videoUrl: string;
+    videoId: string;
+    title: string;
+    downloadStatus: boolean;
+    fileName: string | null;
+  };
+}
+
+/** The "None" rows that belong to one X post, in position order. */
+async function xPostRows(postUrl: string): Promise<NoneRow[]> {
+  const resp = await apiRequest("/getsub", {
+    method: "POST",
+    body: JSON.stringify({
+      start: 0,
+      stop: 100,
+      sortDownloaded: false,
+      query: "",
+      url: "None",
+    }),
+  });
+  const json = await resp.json();
+  return (json.rows as NoneRow[])
+    .filter((r) =>
+      r.video_metadatum.videoUrl === postUrl ||
+      r.video_metadatum.videoUrl.startsWith(`${postUrl}/`)
+    )
+    .sort((a, b) => a.positionInPlaylist - b.positionInPlaylist);
+}
+
+async function listInNone(url: string) {
+  const resp = await apiRequest("/list", {
+    method: "POST",
+    body: JSON.stringify({
+      urlList: [url],
+      chunkSize: 9,
+      monitoringType: "N/A",
+      sleep: true,
+    }),
+  });
+  const json = await resp.json();
+  assertEquals(json.status, "success");
+  return json;
+}
+
+Deno.test(
+  "TC-18.1 — A post with three videos becomes three rows keyed /video/1..3",
+  tracked(
+    "TC-18.1 — A post with three videos becomes three rows keyed /video/1..3",
+    async () => {
+      await listInNone(X_MULTI_POST_URL);
+      let rows: NoneRow[] = [];
+      await waitFor(async () => {
+        rows = await xPostRows(X_MULTI_POST_URL);
+        return rows.length === 3;
+      }, 60000);
+
+      assertEquals(
+        rows.map((r) => r.video_metadatum.videoUrl),
+        X_MULTI_VIDEOS.map((v) => xVideoUrl(v.n)),
+      );
+      assertEquals(
+        rows.map((r) => r.video_metadatum.videoId),
+        X_MULTI_VIDEOS.map((v) => v.id),
+      );
+      for (const [i, row] of rows.entries()) {
+        assertEquals(
+          row.video_metadatum.title.endsWith(` #${i + 1}`),
+          true,
+          `title of video ${i + 1}: ${row.video_metadatum.title}`,
+        );
+      }
+      // One run of positions, in the post's order.
+      assertEquals(
+        rows.map((r) => r.positionInPlaylist - rows[0].positionInPlaylist),
+        [0, 1, 2],
+      );
+    },
+  ),
+);
+
+Deno.test(
+  "TC-18.2 — Listing the post again adds nothing",
+  tracked("TC-18.2 — Listing the post again adds nothing", async () => {
+    const before = await xPostRows(X_MULTI_POST_URL);
+    await listInNone(X_MULTI_POST_URL);
+    // A re-list of a known link answers at once; give a stray write a moment.
+    await sleep(3000);
+    const after = await xPostRows(X_MULTI_POST_URL);
+    assertEquals(
+      after.map((r) => [r.video_metadatum.videoUrl, r.positionInPlaylist]),
+      before.map((r) => [r.video_metadatum.videoUrl, r.positionInPlaylist]),
+    );
+  }),
+);
+
+Deno.test(
+  "TC-18.3 — A link to one video of the post lands on the same three rows",
+  tracked(
+    "TC-18.3 — A link to one video of the post lands on the same three rows",
+    async () => {
+      // yt-dlp still returns the whole post for `/video/2`, each entry with
+      // that link as its webpage_url. The keys must come out the same.
+      await listInNone(xVideoUrl(2));
+      await sleep(3000);
+      const rows = await xPostRows(X_MULTI_POST_URL);
+      assertEquals(
+        rows.map((r) => r.video_metadatum.videoUrl),
+        X_MULTI_VIDEOS.map((v) => xVideoUrl(v.n)),
+      );
+    },
+  ),
+);
+
+Deno.test(
+  "TC-18.4 — A post with one video keeps its bare URL",
+  tracked("TC-18.4 — A post with one video keeps its bare URL", async () => {
+    await listInNone(X_SINGLE_POST_URL);
+    let rows: NoneRow[] = [];
+    await waitFor(async () => {
+      rows = await xPostRows(X_SINGLE_POST_URL);
+      return rows.length === 1;
+    }, 60000);
+    assertEquals(rows[0].video_metadatum.videoUrl, X_SINGLE_POST_URL);
+    assertEquals(rows[0].video_metadatum.videoId, "3000000000000000011");
+    assertEquals(rows[0].video_metadatum.title.includes("#"), false);
+  }),
+);
+
+Deno.test(
+  "TC-18.5 — Downloading /video/2 fetches the second video and only that",
+  tracked(
+    "TC-18.5 — Downloading /video/2 fetches the second video and only that",
+    async () => {
+      const resp = await apiRequest("/download", {
+        method: "POST",
+        body: JSON.stringify({ urlList: [xVideoUrl(2)], playListUrl: "None" }),
+      });
+      const json = await resp.json();
+      assertEquals(json.status, "success");
+      await waitForDownloaded("None", xVideoUrl(2), 60000);
+
+      const rows = await xPostRows(X_MULTI_POST_URL);
+      const [first, second, third] = rows;
+      // The file is the second video's: yt-dlp names it by the media id.
+      assertExists(second.video_metadatum.fileName);
+      assertEquals(
+        second.video_metadatum.fileName!.includes(X_MULTI_VIDEOS[1].id),
+        true,
+        `file name: ${second.video_metadatum.fileName}`,
+      );
+      assertEquals(first.video_metadatum.downloadStatus, false);
+      assertEquals(third.video_metadatum.downloadStatus, false);
+    },
+  ),
+);
+
 // Suite 9 — Cleanup
 Deno.test(
   "TC-9.1 — Remove remaining videos from 'None' playlist",
