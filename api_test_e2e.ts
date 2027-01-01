@@ -79,6 +79,8 @@ const FAILED_PLAYLIST_URL =
 
 const SLOW_PLAYLIST_URL =
   "https://mock-tube/playlists/slow-playlist.rss?list=1";
+/** A feed nginx serves at 300 B/s, so listing it takes over ten seconds. */
+const SLOW_LISTING_URL = "https://mock-tube/playlists/slow-listing.rss?list=1";
 const SLOW_VIDEO_URL = "https://mock-tube/slow/video-slow.mp4";
 // Ordinary speed, and never transferred: it exists to be indexed, queued
 // behind the slow one, and cancelled before it takes a slot. A second
@@ -1207,6 +1209,47 @@ Deno.test(
     assertEquals(json.status, "success");
     assertExists(json.expiry);
   }),
+);
+
+Deno.test(
+  "TC-8.5 — A player gets exactly the part of the file it asks for",
+  tracked(
+    "TC-8.5 — A player gets exactly the part of the file it asks for",
+    async () => {
+      const get = async (range?: string) => {
+        const resp = await apiRequest(`/getfile?fileId=${signedFileId}`, {
+          method: "GET",
+          headers: range ? { Range: range } : {},
+        });
+        return {
+          status: resp.status,
+          range: resp.headers.get("content-range"),
+          body: new Uint8Array(await resp.arrayBuffer()),
+        };
+      };
+      const whole = (await get()).body;
+      const size = whole.length;
+
+      const middle = await get("bytes=100-299");
+      assertEquals(middle.status, 206);
+      assertEquals(middle.range, `bytes 100-299/${size}`);
+      assertEquals(middle.body, whole.slice(100, 300));
+
+      // The last bytes: how a player reads an index kept at the end.
+      const tail = await get("bytes=-500");
+      assertEquals(tail.status, 206);
+      assertEquals(tail.body, whole.slice(-500));
+
+      // Running past the end is trimmed, not refused.
+      const past = await get(`bytes=100-${size + 1000}`);
+      assertEquals(past.status, 206);
+      assertEquals(past.body, whole.slice(100));
+
+      const beyond = await get(`bytes=${size}-`);
+      assertEquals(beyond.status, 416);
+      assertEquals(beyond.range, `bytes */${size}`);
+    },
+  ),
 );
 
 // Suite 5 — Prune Job and "None" Playlist Orphan Handling
@@ -3014,16 +3057,16 @@ Deno.test(
       const started = apiRequest("/list", {
         method: "POST",
         body: JSON.stringify({
-          urlList: [PUBLIC_PLAYLIST_BIG_URL],
+          urlList: [SLOW_LISTING_URL],
           chunkSize: 4,
-          monitoringType: "Full",
+          monitoringType: "N/A",
         }),
       });
       await (await started).text();
 
       const running = await waitForJob(
         "listing",
-        PUBLIC_PLAYLIST_BIG_URL,
+        SLOW_LISTING_URL,
         (j) => j.state === "running",
       );
       assertEquals(running.kind, "listing");
@@ -3044,7 +3087,7 @@ Deno.test(
       // outcome this test is about.
       await waitForJob(
         "listing",
-        PUBLIC_PLAYLIST_BIG_URL,
+        SLOW_LISTING_URL,
         (j) => j.state === "running",
       );
 

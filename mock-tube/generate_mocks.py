@@ -99,6 +99,10 @@ create_rss(
     slow={"video-slow.mp4"},
 )
 
+# TC-16.5: a feed nginx serves slowly (see nginx.conf), so its listing can be
+# caught while it runs. The videos are Suite 4's; only the feed has to be slow.
+create_rss("slow-listing.rss", "Slow Listing", [f"video-big-{i}.mp4" for i in range(1, 18)])
+
 # Suite 3: E7 Shorts
 create_rss("e7-shorts.rss", "E7 Shorts", ["video-e7-1.mp4", "video-e7-2.mp4"])
 
