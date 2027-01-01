@@ -939,6 +939,19 @@ Validates the `/getfile`, `/getfiles`, and `/refreshfile` token flow.
 
 ---
 
+### TC-8.5 — A player gets exactly the part of the file it asks for
+
+**Endpoint:** `GET /getfile?fileId=<signedUrlId>` with a `Range` header
+
+**Assert**, comparing bytes with the whole file:
+
+- `bytes=100-299` answers `206` with those 200 bytes
+- `bytes=-500` answers `206` with the **last** 500 bytes
+- a range running past the end answers `206`, trimmed to the file
+- a range starting at the end answers `416` with `Content-Range: bytes */<size>`
+
+---
+
 ## Suite 10 — Regression: Per-Mapping Delete for Duplicate Playlist Entries (Backend Bug #5)
 
 Tests the fix that allows individual duplicate entries in a playlist to be
@@ -1643,6 +1656,8 @@ job is gone from the queue.
 
 **Endpoint:** `POST /jobaction`
 
+**URL:** `https://mock-tube/playlists/slow-listing.rss?list=1`
+
 **Request:** pause, then resume, then cancel a running listing.
 
 **Assert:** each answers `paused`, `resumed`, `cancelled`; a pause reports
@@ -1654,6 +1669,11 @@ its own once the run it replaced settles, and cancelling into that gap answers
 > A listing writes no files — it streams JSON into the database and persists
 > each chunk as it goes — so there is never anything to delete. Reporting `true`
 > here would be claiming a deletion that did not happen.
+
+> nginx serves this feed at 300 B/s, so each listing runs for over ten seconds.
+> An ordinary feed lists in about half a second, and the test polls once a
+> second: the resumed listing could start and finish between two polls, and the
+> test then waited for a job that was already done.
 
 ---
 
